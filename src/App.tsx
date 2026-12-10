@@ -66,14 +66,57 @@ type SpendingCategory = {
   color: string
 }
 
-const navigation: { label: string; href: string; icon: IconName }[] = [
-  { label: 'Dashboard', href: '#dashboard', icon: 'grid' },
+type DashboardPage = 'Home' | 'Analytics' | 'Transactions' | 'Budget' | 'Profile' | 'Smart Spend'
+type TransactionFilter = 'all' | Transaction['direction']
+
+const navigation: { label: Exclude<DashboardPage, 'Smart Spend'>; href: string; icon: IconName }[] = [
+  { label: 'Home', href: '#home', icon: 'grid' },
+  { label: 'Analytics', href: '#analytics', icon: 'pie' },
   { label: 'Transactions', href: '#transactions', icon: 'arrows' },
-  { label: 'Budgets', href: '#budget', icon: 'pie' },
-  { label: 'Smart Spend', href: '#smart-spend', icon: 'pie' },
-  { label: 'Commitments', href: '#commitments', icon: 'pie' },
-  { label: 'Profile', href: '#profile-section', icon: 'user' },
+  { label: 'Budget', href: '#budget', icon: 'pie' },
+  { label: 'Profile', href: '#profile', icon: 'user' },
 ]
+
+type ExpenseRecord = {
+  id: string
+  description: string
+  category: string
+  category_id: string | null
+  amount: number
+  entry_type: Transaction['direction']
+  occurred_at: string
+}
+
+async function fetchTransactionHistory(userId: string): Promise<{ rows: ExpenseRecord[]; error: string | null }> {
+  const pageSize = 500
+  const rows: ExpenseRecord[] = []
+
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await supabase
+      .from('expenses')
+      .select('id,description,category,category_id,amount,entry_type,occurred_at')
+      .eq('user_id', userId)
+      .order('occurred_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(offset, offset + pageSize - 1)
+
+    if (error) return { rows: [], error: error.message }
+
+    const page = data ?? []
+    rows.push(...page)
+    if (page.length < pageSize) return { rows, error: null }
+  }
+}
+
+function pageFromHash(hash: string): DashboardPage {
+  const page = navigation.find((item) => item.href === hash)?.label
+  if (page) return page
+  return hash === '#smart-spend' ? 'Smart Spend' : 'Home'
+}
+
+function transactionFilterFromValue(value: string): TransactionFilter {
+  return value === 'income' || value === 'expense' || value === 'savings' ? value : 'all'
+}
 
 const money = (amount: number) =>
   new Intl.NumberFormat('en-NG', {
@@ -211,7 +254,7 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
 
 function Brand() {
   return (
-    <a className="brand" href="#dashboard" aria-label="Trackaa dashboard">
+    <a className="brand" href="#home" aria-label="Trackaa home">
       <img className="brand-logo" src="/trackaa-logo.png" alt="TRACKAA logo" />
     </a>
   )
@@ -246,7 +289,9 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
   const [entryType, setEntryType] = useState<'expense' | 'income' | 'savings'>('expense')
   const [showCategoryManager, setShowCategoryManager] = useState(false)
   const [showBalance, setShowBalance] = useState(true)
-  const [activeSection, setActiveSection] = useState('Dashboard')
+  const [activeSection, setActiveSection] = useState<DashboardPage>(() => pageFromHash(window.location.hash))
+  const [transactionFilter, setTransactionFilter] = useState<TransactionFilter>('all')
+  const [transactionsShown, setTransactionsShown] = useState(50)
   const [safeToSpendRefreshToken, setSafeToSpendRefreshToken] = useState(0)
   const [amount, setAmount] = useState('')
   const [categoryId, setCategoryId] = useState('')
@@ -305,14 +350,9 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
     setDataError('')
     setDataLoading(true)
     setMonthlyDataReady(false)
-    const [{ data: expenseData, error: expenseError }, { data: categoryData, error: categoryError }, { data: limitData, error: limitError }, { data: budgetData, error: budgetError }, { data: captureData, error: captureError }, { data: historyData, error: historyError }] =
+    const [{ rows: expenseData, error: expenseError }, { data: categoryData, error: categoryError }, { data: limitData, error: limitError }, { data: budgetData, error: budgetError }, { data: captureData, error: captureError }, { data: historyData, error: historyError }] =
       await Promise.all([
-        supabase
-          .from('expenses')
-          .select('id,description,category,category_id,amount,entry_type,occurred_at')
-          .gte('occurred_at', monthlyStart)
-          .lt('occurred_at', nextMonthStart)
-          .order('occurred_at', { ascending: false }),
+        fetchTransactionHistory(session.user.id),
         supabase
           .from('categories')
           .select('id,user_id,category_type,name,group_name,archived_at')
@@ -341,14 +381,14 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
           .order('occurred_at', { ascending: true }),
       ])
 
-    const fetchError = expenseError ?? categoryError ?? limitError ?? budgetError ?? captureError
+    const fetchError = expenseError ?? categoryError?.message ?? limitError?.message ?? budgetError?.message ?? captureError?.message
     if (fetchError) {
-      setDataError(fetchError.message)
+      setDataError(fetchError)
       setDataLoading(false)
       return
     }
 
-    const invalidAmount = (expenseData ?? []).some((item) => !Number.isFinite(Number(item.amount)))
+    const invalidAmount = expenseData.some((item) => !Number.isFinite(Number(item.amount)))
       || (budgetData ?? []).some((item) => !Number.isFinite(Number(item.amount)))
       || (limitData ?? []).some((item) => !Number.isFinite(Number(item.amount)))
       || (historyData ?? []).some((item) => !Number.isFinite(Number(item.amount)))
@@ -367,7 +407,7 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
       color: colorForCategory(item.group_name),
     }))
     const categoryById = new Map(categoryRecords.map((item) => [item.id, item]))
-    const expenseRecords: Transaction[] = (expenseData ?? []).map((item) => {
+    const expenseRecords: Transaction[] = expenseData.map((item) => {
       const relatedCategory = item.category_id ? categoryById.get(item.category_id) : undefined
       return {
         id: item.id,
@@ -383,8 +423,12 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
       }
     })
 
+    const monthStartTime = Date.parse(monthlyStart)
+    const nextMonthStartTime = Date.parse(nextMonthStart)
     for (const transaction of expenseRecords) {
       if (transaction.direction !== 'expense') continue
+      const occurredAtTime = Date.parse(transaction.occurredAt)
+      if (occurredAtTime < monthStartTime || occurredAtTime >= nextMonthStartTime) continue
       const categoryRecord = transaction.categoryId ? categoryById.get(transaction.categoryId) : undefined
       if (categoryRecord) categoryRecord.amount += transaction.amount
     }
@@ -426,6 +470,12 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
   }, [today])
 
   useEffect(() => {
+    const syncPageFromHash = () => setActiveSection(pageFromHash(window.location.hash))
+    window.addEventListener('hashchange', syncPageFromHash)
+    return () => window.removeEventListener('hashchange', syncPageFromHash)
+  }, [])
+
+  useEffect(() => {
     const channel = supabase
       .channel(`dashboard-financial-${session.user.id}`)
       .on(
@@ -455,18 +505,29 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
     }
   }, [loadDashboardData, session.user.id])
 
-  const monthlyIncome = sumMoney(transactions
+  const monthlyTransactions = useMemo(() => {
+    const monthStartTime = Date.parse(monthlyStart)
+    const nextMonthStartTime = Date.parse(nextMonthStart)
+    return transactions.filter((transaction) => {
+      const occurredAtTime = Date.parse(transaction.occurredAt)
+      return occurredAtTime >= monthStartTime && occurredAtTime < nextMonthStartTime
+    })
+  }, [monthlyStart, nextMonthStart, transactions])
+  const visibleTransactions = transactionFilter === 'all'
+    ? transactions
+    : transactions.filter((transaction) => transaction.direction === transactionFilter)
+  const monthlyIncome = sumMoney(monthlyTransactions
     .filter((transaction) => transaction.direction === 'income')
     .map((transaction) => transaction.amount))
-  const monthlyExpenses = sumMoney(transactions
+  const monthlyExpenses = sumMoney(monthlyTransactions
     .filter((transaction) => transaction.direction === 'expense')
     .map((transaction) => transaction.amount))
-  const monthlySavings = sumMoney(transactions
+  const monthlySavings = sumMoney(monthlyTransactions
     .filter((transaction) => transaction.direction === 'savings')
     .map((transaction) => transaction.amount))
   const monthlyBudgetSummary = useMemo(
-    () => buildMonthlyBudgetSummary(monthlyBudgets, categories, transactions),
-    [monthlyBudgets, categories, transactions],
+    () => buildMonthlyBudgetSummary(monthlyBudgets, categories, monthlyTransactions),
+    [monthlyBudgets, categories, monthlyTransactions],
   )
   const smartSpendBudgets = useMemo(
     () => monthlyBudgetSummary.lines.map((line) => ({
@@ -789,6 +850,13 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
       }))
     })
   }, [])
+
+  function openAddTransaction(type: Transaction['direction'] = 'expense') {
+    setEntryType(type)
+    setReceiptToReview(null)
+    setShowAddExpense(true)
+  }
+
   async function handleSignOut() {
     setAccountError('')
     setSigningOut(true)
@@ -845,66 +913,110 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
 
       <div className="main-column">
         <header className="topbar">
-          <div className="breadcrumb"><span>Pages</span><span className="breadcrumb-slash">/</span><strong>Dashboard</strong></div>
+          <div className="breadcrumb"><span>Pages</span><span className="breadcrumb-slash">/</span><strong>{activeSection}</strong></div>
           <div className="topbar-actions">
             <span className="today-label">
               {new Intl.DateTimeFormat('en-NG', { timeZone: 'Africa/Lagos', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).format(today)}
             </span>
-            <a className="topbar-profile" href="#profile-section" aria-label="Go to profile" onClick={() => setActiveSection('Profile')}><span className="avatar avatar-small">{initials}</span><span>{firstName}</span><span className="chevron">⌄</span></a>
+            <a className="topbar-profile" href="#profile" aria-label="Go to profile"><span className="avatar avatar-small">{initials}</span><span>{firstName}</span><span className="chevron">⌄</span></a>
           </div>
         </header>
 
         <main className="dashboard-content">
-          <section className="welcome-row">
-            <div>
-              <p className="eyebrow">{new Intl.DateTimeFormat('en-NG', { timeZone: 'Africa/Lagos', weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(today).toUpperCase()} <span className="eyebrow-dot" /></p>
-              <h1>Good morning, {firstName} <span className="wave">✳</span></h1>
-              <p className="welcome-subtitle">Here’s what’s happening with your money.</p>
-            </div>
-            <div className="transaction-actions">
-              <button className="button button-secondary capture-receipt" onClick={() => setShowReceiptCapture(true)}>
-                <Icon name="eye" size={17} />
-                <span>Capture receipt</span>
-              </button>
-              <button className="button button-primary add-expense" aria-label="Add transaction" onClick={() => { setEntryType('expense'); setReceiptToReview(null); setShowAddExpense(true) }}>
-              <Icon name="plus" size={18} />
-                <span>Add transaction</span>
-              </button>
-            </div>
-          </section>
+          {activeSection === 'Home' ? (
+            <>
+              <section className="welcome-row home-welcome" id="home">
+                <div>
+                  <p className="eyebrow">{new Intl.DateTimeFormat('en-NG', { timeZone: 'Africa/Lagos', weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(today).toUpperCase()} <span className="eyebrow-dot" /></p>
+                  <h1>Good morning, {firstName} <span className="wave">✳</span></h1>
+                  <p className="welcome-subtitle">Your personal finance and salary management assistant.</p>
+                </div>
+              </section>
+              <section className="home-feature-grid" aria-label="Trackaa home actions">
+                <article className="panel home-feature-card">
+                  <span className="home-feature-icon"><Icon name="eye" size={22} /></span>
+                  <h2>CAPTURE RECEIPT</h2>
+                  <p>Capture your receipts and record your expenses effortlessly.</p>
+                  <button className="button button-primary" type="button" onClick={() => setShowReceiptCapture(true)}>
+                    Capture receipt
+                  </button>
+                </article>
+                <article className="panel home-feature-card">
+                  <span className="home-feature-icon"><Icon name="plus" size={22} /></span>
+                  <h2>ADD TRANSACTION</h2>
+                  <p>Quickly record your income and expenses to keep your finances up to date.</p>
+                  <button className="button button-primary" type="button" onClick={() => openAddTransaction()}>
+                    Add transaction
+                  </button>
+                </article>
+                <article className="panel home-feature-card smart-spend-intro-card">
+                  <p className="section-kicker">YOUR SALARY, WITH A PLAN</p>
+                  <h2>TRACKAA SMART SPEND</h2>
+                  <h3>Make your salary last until payday.</h3>
+                  <p>Trackaa Smart Spend helps you plan your monthly salary, allocate money to your financial commitments and intelligently distribute your available spending money across the remaining days until your next payday.</p>
+                  <ul>
+                    <li>Plan your salary and monthly budget.</li>
+                    <li>Get personalised daily and weekly spending recommendations.</li>
+                    <li>Monitor your spending and make your money last until payday.</li>
+                  </ul>
+                  <a className="button button-primary" href="#smart-spend" onClick={() => setActiveSection('Smart Spend')}>
+                    Explore Smart Spend
+                  </a>
+                </article>
+              </section>
+            </>
+          ) : (
+            <section className="page-heading" id={activeSection === 'Smart Spend' ? undefined : activeSection.toLowerCase().replace(' ', '-')}>
+              <p className="section-kicker">{activeSection === 'Smart Spend' ? 'YOUR SALARY, WITH A PLAN' : 'YOUR TRACKAA WORKSPACE'}</p>
+              <h1>{activeSection === 'Analytics' ? 'Your financial picture' : activeSection === 'Transactions' ? 'Transaction history' : activeSection === 'Budget' ? 'Plan your money' : activeSection === 'Profile' ? 'Your account' : 'Trackaa Smart Spend'}</h1>
+              <p>{activeSection === 'Analytics'
+                ? 'Explore your spending patterns, budgets and financial insights.'
+                : activeSection === 'Transactions'
+                  ? 'Review your recorded income, expenses and savings.'
+                  : activeSection === 'Budget'
+                    ? 'Manage your monthly income, category budgets and commitments.'
+                    : activeSection === 'Profile'
+                      ? 'View your account details and manage your current session.'
+                      : 'Make your salary last until payday.'}</p>
+              {activeSection === 'Smart Spend' && <a className="smart-spend-back-link" href="#home">← Back to Home</a>}
+            </section>
+          )}
 
-          <SafeToSpendCard
-            session={session}
-            refreshToken={safeToSpendRefreshToken}
-            monthlyBudgetSummary={monthlyBudgetSummary}
-            monthlyIncome={monthlyIncome}
-            monthlyExpenses={monthlyExpenses}
-            monthlySavings={monthlySavings}
-            monthlyDataReady={monthlyDataReady}
-            monthlyError={dataError}
-            commitmentReservations={commitmentReservations}
-            commitmentReservationsReady={commitmentReservationsReady}
-            commitmentReservationsError={commitmentReservationsError}
-            onSafeToSpendChange={handleSafeToSpendChange}
-            showBalance={showBalance}
-            onToggleBalance={() => setShowBalance((visible) => !visible)}
-          />
+          {activeSection === 'Smart Spend' && (
+            <>
+              <SafeToSpendCard
+                session={session}
+                refreshToken={safeToSpendRefreshToken}
+                monthlyBudgetSummary={monthlyBudgetSummary}
+                monthlyIncome={monthlyIncome}
+                monthlyExpenses={monthlyExpenses}
+                monthlySavings={monthlySavings}
+                monthlyDataReady={monthlyDataReady}
+                monthlyError={dataError}
+                commitmentReservations={commitmentReservations}
+                commitmentReservationsReady={commitmentReservationsReady}
+                commitmentReservationsError={commitmentReservationsError}
+                onSafeToSpendChange={handleSafeToSpendChange}
+                showBalance={showBalance}
+                onToggleBalance={() => setShowBalance((visible) => !visible)}
+              />
+              <SmartSpend
+                session={session}
+                safeToSpend={safeToSpendCalculation?.safeToSpend ?? null}
+                transactions={spendingHistory}
+                transactionError={spendingHistoryError}
+                budgets={smartSpendBudgets}
+                budgetMonth={currentMonthInLagos(today)}
+                reservations={commitmentPlanningReservations}
+              />
+            </>
+          )}
 
-          <SmartSpend
-            session={session}
-            safeToSpend={safeToSpendCalculation?.safeToSpend ?? null}
-            transactions={spendingHistory}
-            transactionError={spendingHistoryError}
-            budgets={smartSpendBudgets}
-            budgetMonth={currentMonthInLagos(today)}
-            reservations={commitmentPlanningReservations}
-          />
-
-          <section className="overview-grid" aria-label="Monthly financial overview">
+          {activeSection === 'Analytics' && <section className="overview-grid" aria-label="Monthly financial overview">
             <article className="metric-card">
               <div className="metric-top">
                 <span className="metric-icon income-icon"><Icon name="arrow-down-left" size={18} /></span>
-                <span className="metric-trend positive">{monthlyDataReady ? `${transactions.filter((transaction) => transaction.direction === 'income').length} entries` : '—'}</span>
+                <span className="metric-trend positive">{monthlyDataReady ? `${monthlyTransactions.filter((transaction) => transaction.direction === 'income').length} entries` : '—'}</span>
               </div>
               <p className="metric-label">Salary / income <span>THIS MONTH</span></p>
               <p className="metric-amount">{monthlyDataReady ? money(monthlyIncome) : '—'}</p>
@@ -920,7 +1032,7 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
             <article className="metric-card">
               <div className="metric-top">
                 <span className="metric-icon expense-icon"><Icon name="arrow-up-right" size={18} /></span>
-                <span className="metric-trend negative">{monthlyDataReady ? `${transactions.filter((transaction) => transaction.direction === 'expense').length} entries` : '—'}</span>
+                <span className="metric-trend negative">{monthlyDataReady ? `${monthlyTransactions.filter((transaction) => transaction.direction === 'expense').length} entries` : '—'}</span>
               </div>
               <p className="metric-label">Total spent <span>THIS MONTH</span></p>
               <p className="metric-amount">{monthlyDataReady ? money(monthlyExpenses) : '—'}</p>
@@ -933,10 +1045,10 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
               <p className="metric-label">Budget remaining <span>THIS MONTH</span></p>
               <p className="metric-amount">{monthlyDataReady ? money(budgetRemaining) : '—'}</p>
             </article>
-          </section>
+          </section>}
 
-          <section className="middle-grid">
-            <article className="panel budget-panel" id="budget">
+          {(activeSection === 'Budget' || activeSection === 'Analytics') && <section className={`middle-grid ${activeSection === 'Budget' ? 'budget-page-grid' : 'analytics-page-grid'}`}>
+            {activeSection === 'Budget' && <article className="panel budget-panel">
               <div className="panel-heading">
                 <div><p className="section-kicker">STAY ON TRACK</p><h2>Monthly budget</h2></div>
                 <button className="manage-categories-button" onClick={() => {
@@ -999,9 +1111,9 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
               )}
               {budgetNotice && <p className="budget-success" role="status">{budgetNotice}</p>}
               <div className="budget-note"><span className="note-icon">✳</span><span>Budget amounts are set aside from Safe-to-Spend; expenses are counted once, including linked commitment payments.</span></div>
-            </article>
+            </article>}
 
-            <article className="panel breakdown-panel">
+            {activeSection === 'Analytics' && <article className="panel breakdown-panel">
               <div className="panel-heading">
                 <div><p className="section-kicker">WHERE IT GOES</p><h2>Spending breakdown</h2></div>
                 <div className="category-panel-actions">
@@ -1037,10 +1149,42 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
                   {!dataLoading && categoriesWithSpending.length === 0 && <span className="category-empty">Your category totals will appear after you record expenses.</span>}
                 </div>
               </div>
-            </article>
-          </section>
+            </article>}
+          </section>}
 
-          <section className="panel monthly-budgets-panel" aria-labelledby="monthly-budgets-title">
+          {activeSection === 'Budget' && <section className="overview-grid budget-overview-grid" aria-label="Monthly salary and budget overview">
+            <article className="metric-card">
+              <div className="metric-top"><span className="metric-icon income-icon"><Icon name="arrow-down-left" size={18} /></span></div>
+              <p className="metric-label">Salary / income <span>THIS MONTH</span></p>
+              <p className="metric-amount">{monthlyDataReady ? money(monthlyIncome) : '—'}</p>
+              <button className="manage-categories-button" type="button" onClick={() => openAddTransaction('income')}>Add income</button>
+            </article>
+            <article className="metric-card">
+              <div className="metric-top"><span className="metric-icon"><Icon name="pie" size={18} /></span></div>
+              <p className="metric-label">Total budgeted <span>THIS MONTH</span></p>
+              <p className="metric-amount">{monthlyDataReady ? money(monthlyBudget) : '—'}</p>
+              <button className="manage-categories-button" type="button" onClick={() => {
+                setBudgetCategoryId(expenseCategories[0]?.id ?? '')
+                setBudgetError('')
+                setBudgetNotice('')
+                setShowBudgetForm(true)
+              }}>Create budget</button>
+            </article>
+            <article className="metric-card">
+              <div className="metric-top"><span className="metric-icon"><Icon name="check" size={18} /></span></div>
+              <p className="metric-label">Savings contributions <span>THIS MONTH</span></p>
+              <p className="metric-amount">{monthlyDataReady ? money(monthlySavings) : '—'}</p>
+              <button className="manage-categories-button" type="button" onClick={() => openAddTransaction('savings')}>Add savings</button>
+            </article>
+            <article className="metric-card">
+              <div className="metric-top"><span className="metric-icon"><Icon name="check" size={18} /></span></div>
+              <p className="metric-label">Remaining budget <span>THIS MONTH</span></p>
+              <p className="metric-amount">{monthlyDataReady ? money(budgetRemaining) : '—'}</p>
+              <button className="manage-categories-button" type="button" onClick={() => setShowCategoryManager(true)}>Manage categories</button>
+            </article>
+          </section>}
+
+          {activeSection === 'Budget' && <section className="panel monthly-budgets-panel" aria-labelledby="monthly-budgets-title">
             <div className="panel-heading">
               <div><p className="section-kicker">PLAN AND TRACK</p><h2 id="monthly-budgets-title">Your Monthly Budgets</h2></div>
               <span className={`overall-budget-status${overallBudgetExcess > 0 ? ' is-over' : ''}`} role="status">
@@ -1092,9 +1236,9 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
                 })}
               </div>
             )}
-          </section>
+          </section>}
 
-          <section className="panel insights-panel" aria-labelledby="insights-title">
+          {activeSection === 'Analytics' && <section className="panel insights-panel" aria-labelledby="insights-title">
             <div className="panel-heading">
               <div><p className="section-kicker">BASED ON YOUR RECORDS</p><h2 id="insights-title">TRACKAA Insights</h2></div>
             </div>
@@ -1155,21 +1299,23 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
                 )}
               </ul>
             )}
-          </section>
+          </section>}
 
-          <CommitmentsSection
-            session={session}
-            categories={categories}
-            onChange={() => setSafeToSpendRefreshToken((token) => token + 1)}
-            onReservationsChange={handleCommitmentReservationsChange}
-            onPlanningReservationsChange={handleCommitmentPlanningReservationsChange}
-            onReservationsError={handleCommitmentReservationsError}
-          />
+          <div hidden={activeSection !== 'Budget'}>
+            <CommitmentsSection
+              session={session}
+              categories={categories}
+              onChange={() => setSafeToSpendRefreshToken((token) => token + 1)}
+              onReservationsChange={handleCommitmentReservationsChange}
+              onPlanningReservationsChange={handleCommitmentPlanningReservationsChange}
+              onReservationsError={handleCommitmentReservationsError}
+            />
+          </div>
 
-          {dataError && <p className="dashboard-data-error" role="alert">Could not load or save your financial data: {dataError}</p>}
-          {dataLoading && <p className="dashboard-data-status">Loading your transactions and categories…</p>}
+          {activeSection !== 'Home' && dataError && <p className="dashboard-data-error" role="alert">Could not load or save your financial data: {dataError}</p>}
+          {activeSection !== 'Home' && dataLoading && <p className="dashboard-data-status">Loading your transactions and categories…</p>}
 
-          {receiptCaptures.length > 0 && (
+          {activeSection === 'Transactions' && receiptCaptures.length > 0 && (
             <section className="panel receipt-inbox">
               <div className="panel-heading">
                 <div><p className="section-kicker">REVIEW BEFORE SAVING</p><h2>Receipt inbox <span className="receipt-count">{receiptCaptures.length}</span></h2></div>
@@ -1188,14 +1334,24 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
             </section>
           )}
 
-          <section className="panel transactions-panel" id="transactions">
+          {activeSection === 'Transactions' && <section className="panel transactions-panel">
             <div className="panel-heading transactions-heading">
-              <div><p className="section-kicker">YOUR LATEST ACTIVITY</p><h2>Recent transactions</h2></div>
-              <a className="view-all" href="#transactions">View all <Icon name="arrow-up-right" size={16} /></a>
+              <div><p className="section-kicker">YOUR COMPLETE ACTIVITY</p><h2>Transactions</h2></div>
+              <label className="transaction-filter">Show
+                <select value={transactionFilter} onChange={(event) => {
+                  setTransactionFilter(transactionFilterFromValue(event.target.value))
+                  setTransactionsShown(50)
+                }}>
+                  <option value="all">All activity</option>
+                  <option value="income">Income</option>
+                  <option value="expense">Expenses</option>
+                  <option value="savings">Savings</option>
+                </select>
+              </label>
             </div>
             <div className="transaction-table">
               <div className="table-header"><span>TRANSACTION</span><span>CATEGORY</span><span>DATE</span><span className="amount-heading">AMOUNT</span></div>
-              {transactions.slice(0, 5).map((transaction) => (
+              {visibleTransactions.slice(0, transactionsShown).map((transaction) => (
                 <div className="transaction-row" key={transaction.id}>
                   <span className={`transaction-icon transaction-${transaction.color}`}><Icon name={transaction.icon} size={18} /></span>
                   <div className="transaction-name"><strong>{transaction.name}</strong><span>{transaction.direction === 'income' ? 'Received' : transaction.direction === 'savings' ? 'Savings contribution' : 'Payment'}</span></div>
@@ -1208,12 +1364,12 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
                   <strong className={`transaction-amount ${transaction.direction === 'income' ? 'income-amount' : transaction.direction === 'savings' ? 'savings-amount' : ''}`}>{transaction.direction === 'income' ? '+' : '−'}{money(transaction.amount)}</strong>
                 </div>
               ))}
-              {!dataLoading && transactions.length === 0 && <p className="transaction-empty">No transactions recorded this month yet. Add your first expense to get started.</p>}
+              {!dataLoading && visibleTransactions.length === 0 && <p className="transaction-empty">{transactions.length === 0 ? 'No transactions have been recorded yet. Add your first income or expense to get started.' : 'No transactions match this filter.'}</p>}
             </div>
-            <a className="mobile-view-all" href="#transactions">View all transactions <Icon name="arrow-up-right" size={16} /></a>
-          </section>
+            {transactionsShown < visibleTransactions.length && <button className="button button-secondary transaction-load-more" type="button" onClick={() => setTransactionsShown((count) => count + 50)}>Load more transactions</button>}
+          </section>}
 
-          <section className="profile-section" id="profile-section" aria-labelledby="profile-title">
+          {activeSection === 'Profile' && <section className="profile-section" aria-labelledby="profile-title">
             <div className="profile-heading">
               <p className="section-kicker">YOUR ACCOUNT</p>
               <h2 id="profile-title">Profile</h2>
@@ -1250,12 +1406,12 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
                 </button>
               </div>
             </div>
-          </section>
+          </section>}
 
-          <footer className="dashboard-footer">
+          {activeSection !== 'Home' && <footer className="dashboard-footer">
             <span>Made for your money, made for you.</span>
             <span className="sample-note"><span className="sample-dot" /> Figures reflect transactions saved to your account</span>
-          </footer>
+          </footer>}
         </main>
       </div>
 
