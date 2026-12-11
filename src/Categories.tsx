@@ -88,8 +88,24 @@ export function CategoryManager({ session, onClose, onCategoriesChange }: Catego
   }, [onCategoriesChange, session.user.id])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void loadCategories(), 0)
-    return () => window.clearTimeout(timer)
+    let active = true
+    const timeout = window.setTimeout(() => {
+      if (!active) return
+      setError('Loading categories timed out. You can continue using Trackaa.')
+      setLoading(false)
+    }, 8000)
+    const timer = window.setTimeout(() => {
+      void loadCategories().catch((loadError: unknown) => {
+        if (!active) return
+        setError(loadError instanceof Error ? loadError.message : 'Could not load categories.')
+        setLoading(false)
+      }).finally(() => window.clearTimeout(timeout))
+    }, 0)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+      window.clearTimeout(timeout)
+    }
   }, [loadCategories])
 
   const visibleCategories = useMemo(() => {

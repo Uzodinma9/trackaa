@@ -9,8 +9,8 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
-        name: 'Tracka — Know where every naira goes',
-        short_name: 'Tracka',
+        name: 'Trackaa — Know where every naira goes',
+        short_name: 'Trackaa',
         display: 'standalone',
         orientation: 'portrait',
         start_url: '/dashboard',
@@ -29,6 +29,11 @@ export default defineConfig({
             purpose: 'any maskable',
           },
         ],
+      },
+      workbox: {
+        clientsClaim: true,
+        skipWaiting: true,
+        cleanupOutdatedCaches: true,
       },
     }),
   ],

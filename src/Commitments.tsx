@@ -200,6 +200,7 @@ export function SafeToSpendCard({
       return
     }
 
+    setError('')
     if (!setup) {
       setSetupAt(null)
       setValue(null)
@@ -239,8 +240,27 @@ export function SafeToSpendCard({
   }, [session.user.id])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void load(), 0)
-    return () => window.clearTimeout(timer)
+    let active = true
+    const timeout = window.setTimeout(() => {
+      if (!active) return
+      setError('Loading Safe-to-Spend timed out. You can continue using the dashboard.')
+      setSetupError('Setup verification timed out.')
+      setLoading(false)
+    }, 8000)
+    const timer = window.setTimeout(() => {
+      void load().catch((loadError: unknown) => {
+        if (!active) return
+        const message = loadError instanceof Error ? loadError.message : 'Could not load Safe-to-Spend.'
+        setError(message)
+        setSetupError(message)
+        setLoading(false)
+      }).finally(() => window.clearTimeout(timeout))
+    }, 0)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+      window.clearTimeout(timeout)
+    }
   }, [load, refreshToken])
 
   async function saveSetup(event: FormEvent<HTMLFormElement>) {
@@ -517,19 +537,37 @@ export function CommitmentsSection({
   }, [onPlanningReservationsChange, onReservationsChange, onReservationsError, session.user.id])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void load(), 0)
+    let active = true
+    const runLoad = () => {
+      const timeout = window.setTimeout(() => {
+        if (!active) return
+        const message = 'Loading commitments timed out. You can continue using the dashboard.'
+        setError(message)
+        setLoading(false)
+        onReservationsError(message)
+      }, 8000)
+      void load().catch((loadError: unknown) => {
+        if (!active) return
+        const message = loadError instanceof Error ? loadError.message : 'Could not load commitments.'
+        setError(message)
+        setLoading(false)
+        onReservationsError(message)
+      }).finally(() => window.clearTimeout(timeout))
+    }
+    const timer = window.setTimeout(runLoad, 0)
     const channel = supabase
       .channel(`commitments-${session.user.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'commitments', filter: `user_id=eq.${session.user.id}` }, () => void load())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'commitment_periods', filter: `user_id=eq.${session.user.id}` }, () => void load())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'commitment_payment_links', filter: `user_id=eq.${session.user.id}` }, () => void load())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'commitment_period_waivers', filter: `user_id=eq.${session.user.id}` }, () => void load())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'commitments', filter: `user_id=eq.${session.user.id}` }, runLoad)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'commitment_periods', filter: `user_id=eq.${session.user.id}` }, runLoad)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'commitment_payment_links', filter: `user_id=eq.${session.user.id}` }, runLoad)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'commitment_period_waivers', filter: `user_id=eq.${session.user.id}` }, runLoad)
       .subscribe()
     return () => {
+      active = false
       window.clearTimeout(timer)
       void supabase.removeChannel(channel)
     }
-  }, [load, session.user.id])
+  }, [load, onReservationsError, session.user.id])
 
   function resetForm() {
     setEditing(null)
@@ -764,16 +802,7 @@ export function CommitmentsSection({
                             {remaining > 0 && period.status === 'open' && (
                               <>
                                 <button type="button" className="button button-primary" disabled={categoryUnavailable || saving} onClick={() => { setError(''); setActivePeriod(period); setPaymentAmount(String(remaining)); setPaymentDescription(commitment.name); setPaymentDate(currentDateInLagos()) }}>Record payment</button>
-                                <button type="button" className="button button-secondary" disabled={categoryUnavailable || saving} onClick={() => { setError(''); setLinkPeriod(period); setSelectedExpenseId('') }}>Link expense</button>
                               </>
-                            )}
-                            {categoryUnavailable && remaining > 0 && (
-                              <select aria-label={`Reassign category for ${commitment.name}`} value="" onChange={(event) => {
-                                if (event.target.value) setReasonDialog({ action: 'reassign', id: period.id, periodId: period.id, categoryId: event.target.value })
-                              }}>
-                                <option value="">Reassign category…</option>
-                                {activeExpenseCategories.map((category) => <option value={category.id} key={category.id}>{category.name}</option>)}
-                              </select>
                             )}
                           </div>
                         </div>
@@ -794,6 +823,8 @@ export function CommitmentsSection({
         </div>
       )}
 
+      <details className="commitment-more-options">
+        <summary>More options</summary>
       <div className="commitment-history">
         <h3>Payment history</h3>
         {historyPayments.length === 0 ? (
@@ -818,6 +849,7 @@ export function CommitmentsSection({
           ))}
         </details>
       )}
+      </details>
 
       {showForm && (
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !saving) resetForm() }}>

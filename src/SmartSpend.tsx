@@ -13,6 +13,7 @@ import {
   type SmartSpendTransaction,
 } from './smartSpendModel'
 import { supabase } from './lib/supabase'
+import { trackEvent } from './analytics'
 
 type SmartSpendProps = {
   session: Session
@@ -123,6 +124,7 @@ export function SmartSpend({
   const [planAccepted, setPlanAccepted] = useState(false)
   const [manualAllocations, setManualAllocations] = useState<Record<string, number> | null>(null)
   const [allocationError, setAllocationError] = useState('')
+  const [showCalculationExplainer, setShowCalculationExplainer] = useState(false)
   const payday = useMemo(() => getNextPaydayDate(today, preferences.payday_day), [preferences.payday_day, today])
 
   useEffect(() => {
@@ -143,6 +145,7 @@ export function SmartSpend({
       .maybeSingle()
     if (loadError) {
       setError(`Could not load Smart Spend preferences: ${loadError.message}`)
+      setPreferencesLoaded(true)
       setLoading(false)
       return
     }
@@ -151,6 +154,7 @@ export function SmartSpend({
       const row = data as StoredPreferenceRow
       if (!isValidPreferences(row)) {
         setError('Smart Spend preferences contain invalid values. Please refresh and try again.')
+        setPreferencesLoaded(true)
         setLoading(false)
         return
       }
@@ -179,8 +183,26 @@ export function SmartSpend({
   }, [session.user.id])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void loadPreferences(), 0)
-    return () => window.clearTimeout(timer)
+    let active = true
+    const timeout = window.setTimeout(() => {
+      if (!active) return
+      setError('Loading preferences timed out. You can continue with the default plan settings.')
+      setPreferencesLoaded(true)
+      setLoading(false)
+    }, 8000)
+    const timer = window.setTimeout(() => {
+      void loadPreferences().catch((loadError: unknown) => {
+        if (!active) return
+        setError(loadError instanceof Error ? loadError.message : 'Could not load Smart Spend preferences.')
+        setPreferencesLoaded(true)
+        setLoading(false)
+      }).finally(() => window.clearTimeout(timeout))
+    }, 0)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+      window.clearTimeout(timeout)
+    }
   }, [loadPreferences])
 
   const generatedPlan = useMemo(() => {
@@ -350,6 +372,7 @@ export function SmartSpend({
       setManualAllocations(dailyAllocations.allocations)
       setPlanAccepted(true)
       setPlanGenerated(true)
+      trackEvent('smart_spend_accepted')
     }
   }
 
@@ -401,7 +424,9 @@ export function SmartSpend({
           <p className="section-kicker">PLAN YOUR NEXT PAY CYCLE</p>
           <h2 id="smart-spend-title">Tracka Smart Spend</h2>
         </div>
-        <span className="smart-spend-engine-label">Transparent rule-based assistant</span>
+        <button className="smart-spend-explainer-button" type="button" onClick={() => setShowCalculationExplainer(true)}>
+          How this is calculated
+        </button>
       </div>
 
       {loading ? (
@@ -560,6 +585,26 @@ export function SmartSpend({
             <p className="smart-spend-empty">A plan is available once your Safe to Spend balance is positive.</p>
           )}
         </>
+      )}
+      {showCalculationExplainer && (
+        <div className="quick-add-backdrop" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setShowCalculationExplainer(false)
+        }}>
+          <section className="quick-add-sheet smart-spend-explainer-sheet" role="dialog" aria-modal="true" aria-labelledby="calculation-explainer-title">
+            <div className="quick-add-grabber" aria-hidden="true" />
+            <div className="quick-add-heading">
+              <div><p className="section-kicker">PLAIN LANGUAGE</p><h2 id="calculation-explainer-title">How your plan is calculated</h2></div>
+              <button className="icon-button close-button" type="button" aria-label="Close explanation" onClick={() => setShowCalculationExplainer(false)}>×</button>
+            </div>
+            <ol className="smart-spend-explainer-list">
+              <li><strong>We start with what is safe.</strong><span>Your available money is reduced by unspent monthly budgets and outstanding commitments.</span></li>
+              <li><strong>We count the days.</strong><span>The available balance is spread from today until your next payday.</span></li>
+              <li><strong>Weekends get a little flexibility.</strong><span>Saturdays and Sundays receive more or less depending on your preference.</span></li>
+              <li><strong>Your spending pattern can guide it.</strong><span>If there is enough history, ordinary weekdays and weekends reflect recent habits. Otherwise, sensible defaults are used.</span></li>
+              <li><strong>Money never appears from nowhere.</strong><span>Unspent amounts roll forward, overspending reduces future room, and the total stays within Safe-to-Spend.</span></li>
+            </ol>
+          </section>
+        </div>
       )}
     </section>
   )

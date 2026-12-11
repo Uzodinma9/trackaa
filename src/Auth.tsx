@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import './Auth.css'
 import { supabase } from './lib/supabase'
+import { trackEvent } from './analytics'
 
 export type AuthView =
   | 'welcome'
@@ -69,6 +70,7 @@ export function AuthScreen({ view, hasSession, onNavigate }: AuthScreenProps) {
           },
         })
         if (authError) throw authError
+        trackEvent('signup')
         if (data.session) {
           onNavigate('welcome')
         } else {
@@ -86,6 +88,7 @@ export function AuthScreen({ view, hasSession, onNavigate }: AuthScreenProps) {
           options: { data: { full_name: fullName.trim() } },
         })
         if (authError) throw authError
+        trackEvent('guest_start')
         onNavigate('welcome')
       } else if (isForgotPassword) {
         const { error: authError } = await supabase.auth.resetPasswordForEmail(email.trim(), {
