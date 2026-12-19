@@ -18,6 +18,9 @@ import { loadReminderState, saveReminderState, shouldShowInstallPrompt } from '.
 import { betaFeatureFlags } from './featureFlags'
 import { initializeAnalytics, trackEvent } from './analytics'
 import { supabase } from './lib/supabase'
+import { ScanExpense } from './scan/ScanExpense'
+import { ScanBudget, type ScannedBudgetProposal } from './scan/ScanBudget'
+import type { ScanCategory, ScannedExpense } from './scan/expenseScanModel'
 import './App.css'
 
 type IconName =
@@ -324,6 +327,8 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
   const [dataLoading, setDataLoading] = useState(true)
   const [dataError, setDataError] = useState('')
   const [showAddExpense, setShowAddExpense] = useState(false)
+  const [showExpenseScan, setShowExpenseScan] = useState(false)
+  const [showBudgetScan, setShowBudgetScan] = useState(false)
   const [showBudgetForm, setShowBudgetForm] = useState(false)
   const [budgetAmount, setBudgetAmount] = useState('')
   const [budgetCategoryId, setBudgetCategoryId] = useState('')
@@ -1099,6 +1104,15 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
     setBudgetSaving(false)
   }
 
+  function applyScannedBudget(proposal: ScannedBudgetProposal) {
+    setBudgetAmount(String(proposal.amount))
+    setBudgetCategoryId(proposal.categoryId)
+    setBudgetMonth(proposal.budgetMonth)
+    setBudgetError('')
+    setShowBudgetScan(false)
+    setShowBudgetForm(true)
+  }
+
   async function addExpense(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setDataError('')
@@ -1129,6 +1143,38 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
     setAmount('')
     setDescription('')
     setOccurredAt(currentDateTimeInputInLagos())
+    setShowAddExpense(false)
+    markFirstTransactionLogged()
+    trackEvent('quick_add_used')
+    await loadDashboardData()
+  }
+
+  async function saveScannedExpense(scanned: ScannedExpense) {
+    const selectedCategory = expenseCategories.find((item) => item.id === scanned.categoryId)
+    if (!selectedCategory) throw new Error('Choose an active expense category before confirming.')
+    let occurredAtIso: string
+    try {
+      occurredAtIso = dateTimeInLagosToISO(scanned.occurredAt)
+    } catch (error) {
+      throw new Error(error instanceof Error ? error.message : 'Enter a valid expense date.')
+    }
+
+    setDataError('')
+    setDataLoading(true)
+    const { error } = await supabase.from('expenses').insert({
+      description: scanned.description,
+      category: selectedCategory.name,
+      category_id: selectedCategory.id,
+      amount: scanned.amount,
+      entry_type: 'expense',
+      occurred_at: occurredAtIso,
+    })
+    if (error) {
+      setDataLoading(false)
+      throw new Error(`Could not save this expense: ${error.message}`)
+    }
+
+    setShowExpenseScan(false)
     setShowAddExpense(false)
     markFirstTransactionLogged()
     trackEvent('quick_add_used')
@@ -1837,7 +1883,7 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
 
       <div className="main-column">
         <header className="topbar">
-          <div className="breadcrumb"><span>Pages</span><span className="breadcrumb-slash">/</span><strong>{activeSection}</strong></div>
+          {activeSection !== 'Home' && <div className="breadcrumb"><span>Pages</span><span className="breadcrumb-slash">/</span><strong>{activeSection}</strong></div>}
           <div className="topbar-actions">
             <span className="today-label">
               {new Intl.DateTimeFormat('en-NG', { timeZone: 'Africa/Lagos', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).format(today)}
@@ -3048,6 +3094,18 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
               <button type="button" className={entryType === 'income' ? 'selected' : ''} onClick={() => { setEntryType('income'); setCategoryId('') }}>{receiptToReview ? 'Income candidate' : 'Income · salary'}</button>
               <button type="button" className={entryType === 'savings' ? 'selected' : ''} onClick={() => { setEntryType('savings'); setCategoryId(savingsCategory?.id ?? '') }}>Savings</button>
             </div>
+            {entryType === 'expense' && !receiptToReview && (
+              <button
+                type="button"
+                className="button button-secondary scan-expense-entry-button"
+                onClick={() => {
+                  setShowAddExpense(false)
+                  setShowExpenseScan(true)
+                }}
+              >
+                Scan / Upload
+              </button>
+            )}
             <form onSubmit={receiptToReview ? confirmReceipt : addExpense}>
               <label className="form-label" htmlFor="expense-description">Description</label>
               <input id="expense-description" value={description} onChange={(event) => setDescription(event.target.value)} maxLength={120} placeholder={entryType === 'income' ? 'e.g. Monthly salary' : entryType === 'savings' ? 'e.g. Monthly savings contribution' : 'What was this expense for?'} required />
@@ -3071,6 +3129,25 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
           </section>
         </div>
       )}
+      {showExpenseScan && (
+        <ScanExpense
+          categories={expenseCategories.map((category): ScanCategory => ({
+            id: category.id,
+            name: category.name,
+            groupName: category.group_name,
+          }))}
+          onClose={() => {
+            setShowExpenseScan(false)
+            setShowAddExpense(true)
+          }}
+          onManualEntry={() => {
+            setShowExpenseScan(false)
+            setEntryType('expense')
+            setShowAddExpense(true)
+          }}
+          onConfirm={saveScannedExpense}
+        />
+      )}
       {showBudgetForm && (
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !budgetSaving) setShowBudgetForm(false) }}>
           <section className="expense-modal budget-create-modal" role="dialog" aria-modal="true" aria-labelledby="budget-create-title">
@@ -3078,6 +3155,12 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
               <div><p className="section-kicker">PLAN YOUR SPENDING</p><h2 id="budget-create-title">Create monthly budget</h2></div>
               <button className="icon-button close-button" aria-label="Close budget form" disabled={budgetSaving} onClick={() => setShowBudgetForm(false)}><Icon name="close" size={20} /></button>
             </div>
+            <button type="button" className="button button-secondary scan-expense-entry-button" onClick={() => {
+              setShowBudgetForm(false)
+              setShowBudgetScan(true)
+            }}>
+              Scan / Upload budget plan
+            </button>
             <form onSubmit={createBudget}>
               <label className="form-label" htmlFor="budget-amount">Budget amount</label>
               <div className="amount-input-wrap"><span>₦</span><input id="budget-amount" autoFocus type="number" min="0.01" step="0.01" required placeholder="0.00" value={budgetAmount} onChange={(event) => setBudgetAmount(event.target.value)} /></div>
@@ -3094,6 +3177,25 @@ function Dashboard({ session, onSignOut, onUpgrade }: DashboardProps) {
             </form>
           </section>
         </div>
+      )}
+      {showBudgetScan && (
+        <ScanBudget
+          categories={expenseCategories.map((category): ScanCategory => ({
+            id: category.id,
+            name: category.name,
+            groupName: category.group_name,
+          }))}
+          defaultBudgetMonth={budgetMonth}
+          onClose={() => {
+            setShowBudgetScan(false)
+            setShowBudgetForm(true)
+          }}
+          onManualEntry={() => {
+            setShowBudgetScan(false)
+            setShowBudgetForm(true)
+          }}
+          onUseBudget={applyScannedBudget}
+        />
       )}
       {showReceiptCapture && (
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowReceiptCapture(false) }}>

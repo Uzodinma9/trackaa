@@ -146,7 +146,7 @@
   outline: 0;
   color: #27382d;
   background: #fff;
-  font-size: 12px;
+  font-size: 16px;
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
@@ -285,6 +285,37 @@
   border-color: #d9e8ca;
   color: #42633b;
   background: #f3f8ed;
+}
+
+.auth-browser-banner {
+  position: relative;
+  margin: 0 0 16px;
+  padding: 12px 38px 12px 13px;
+  border: 1px solid #d9e8ca;
+  border-radius: 8px;
+  color: #35523d;
+  background: #f3f8ed;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.auth-browser-banner ol {
+  margin: 7px 0 0;
+  padding-left: 18px;
+}
+
+.auth-browser-banner-close {
+  position: absolute;
+  top: 5px;
+  right: 7px;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  color: #35523d;
+  background: transparent;
+  cursor: pointer;
+  font-size: 20px;
 }
 
 .auth-return-button {

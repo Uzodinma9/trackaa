@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import './Auth.css'
 import { supabase } from './lib/supabase'
 import { trackEvent } from './analytics'
@@ -26,7 +26,26 @@ function AuthBrand() {
   )
 }
 
+const AUTH_TIMEOUT_MESSAGE = 'This is taking too long. Check your connection and try again.'
+
+function isInAppBrowser(): boolean {
+  try {
+    return /(WhatsApp|Instagram|FBAN|FBAV|Facebook|Telegram|Twitter)/i.test(window.navigator.userAgent)
+  } catch {
+    return false
+  }
+}
+
+function withAuthTimeout<T>(request: PromiseLike<T>): Promise<T> {
+  let timeout: number
+  const timedOut = new Promise<never>((_, reject) => {
+    timeout = window.setTimeout(() => reject(new Error(AUTH_TIMEOUT_MESSAGE)), 15_000)
+  })
+  return Promise.race([Promise.resolve(request), timedOut]).finally(() => window.clearTimeout(timeout))
+}
+
 export function AuthScreen({ view, hasSession, onNavigate }: AuthScreenProps) {
+  const formRef = useRef<HTMLFormElement>(null)
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -34,6 +53,7 @@ export function AuthScreen({ view, hasSession, onNavigate }: AuthScreenProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
+  const [showInAppBrowserBanner, setShowInAppBrowserBanner] = useState(isInAppBrowser)
 
   const isSignup = view === 'signup'
   const isGuest = view === 'guest'
@@ -43,12 +63,18 @@ export function AuthScreen({ view, hasSession, onNavigate }: AuthScreenProps) {
   const isUpgrade = view === 'upgrade'
   const isWelcome = view === 'welcome'
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function submitAuthForm() {
+    if (busy) return
     setError('')
     setMessage('')
 
-    if ((isSignup || isResetPassword || isUpgrade) && password !== confirmPassword) {
+    const formData = formRef.current ? new FormData(formRef.current) : null
+    const submittedName = String(formData?.get('full_name') ?? fullName)
+    const submittedEmail = String(formData?.get('email') ?? email)
+    const submittedPassword = String(formData?.get('password') ?? password)
+    const submittedConfirmPassword = String(formData?.get('confirm_password') ?? confirmPassword)
+
+    if ((isSignup || isResetPassword || isUpgrade) && submittedPassword !== submittedConfirmPassword) {
       setError('Your passwords do not match.')
       return
     }
@@ -61,14 +87,14 @@ export function AuthScreen({ view, hasSession, onNavigate }: AuthScreenProps) {
     setBusy(true)
     try {
       if (isSignup) {
-        const { data, error: authError } = await supabase.auth.signUp({
-          email: email.trim(),
-          password,
+        const { data, error: authError } = await withAuthTimeout(supabase.auth.signUp({
+          email: submittedEmail.trim(),
+          password: submittedPassword,
           options: {
-            data: { full_name: fullName.trim() },
+            data: { full_name: submittedName.trim() },
             emailRedirectTo: `${window.location.origin}/login`,
           },
-        })
+        }))
         if (authError) throw authError
         trackEvent('signup')
         if (data.session) {
@@ -77,33 +103,35 @@ export function AuthScreen({ view, hasSession, onNavigate }: AuthScreenProps) {
           setMessage('Check your email for a confirmation link, then come back to log in.')
         }
       } else if (isLogin) {
-        const { error: authError } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
-          password,
-        })
+        const { error: authError } = await withAuthTimeout(
+          supabase.auth.signInWithPassword({
+            email: submittedEmail.trim(),
+            password: submittedPassword,
+          }),
+        )
         if (authError) throw authError
         onNavigate('welcome')
       } else if (isGuest) {
         const { error: authError } = await supabase.auth.signInAnonymously({
-          options: { data: { full_name: fullName.trim() } },
+          options: { data: { full_name: submittedName.trim() } },
         })
         if (authError) throw authError
         trackEvent('guest_start')
         onNavigate('welcome')
       } else if (isForgotPassword) {
-        const { error: authError } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+        const { error: authError } = await supabase.auth.resetPasswordForEmail(submittedEmail.trim(), {
           redirectTo: `${window.location.origin}/reset-password`,
         })
         if (authError) throw authError
         setMessage('If an account exists for this email, we’ve sent a password reset link.')
       } else if (isResetPassword) {
-        const { error: authError } = await supabase.auth.updateUser({ password })
+        const { error: authError } = await supabase.auth.updateUser({ password: submittedPassword })
         if (authError) throw authError
         setMessage('Your password has been updated.')
       } else if (isUpgrade) {
         const { error: authError } = await supabase.auth.updateUser({
-          email: email.trim(),
-          password,
+          email: submittedEmail.trim(),
+          password: submittedPassword,
         })
         if (authError) throw authError
         setMessage('Your account is upgraded. Check your email to confirm the new address if prompted.')
@@ -112,6 +140,17 @@ export function AuthScreen({ view, hasSession, onNavigate }: AuthScreenProps) {
       setError(authError instanceof Error ? authError.message : 'Something went wrong. Please try again.')
     } finally {
       setBusy(false)
+    }
+  }
+
+  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    void submitAuthForm()
+  }
+
+  function handleAuthButtonClick() {
+    if (!formRef.current || formRef.current.reportValidity()) {
+      void submitAuthForm()
     }
   }
 
@@ -175,6 +214,24 @@ export function AuthScreen({ view, hasSession, onNavigate }: AuthScreenProps) {
           <h1>{title}</h1>
           <p className="auth-subtitle">{subtitle}</p>
 
+          {isWelcome && showInAppBrowserBanner && (
+            <aside className="auth-browser-banner" role="status">
+              <button
+                type="button"
+                className="auth-browser-banner-close"
+                aria-label="Dismiss browser tip"
+                onClick={() => setShowInAppBrowserBanner(false)}
+              >
+                ×
+              </button>
+              <strong>For the best experience, open this link in Safari or Chrome.</strong>
+              <ol>
+                <li>Tap the browser menu or share icon.</li>
+                <li>Choose “Open in Safari” or “Open in Chrome”.</li>
+              </ol>
+            </aside>
+          )}
+
           {error && <div className="auth-alert auth-error" role="alert">{error}</div>}
           {message && <div className="auth-alert auth-success" role="status">{message}</div>}
 
@@ -191,32 +248,32 @@ export function AuthScreen({ view, hasSession, onNavigate }: AuthScreenProps) {
                 <div className="auth-alert auth-error" role="status">Open the password reset link from your email to continue.</div>
               )}
               {(!isResetPassword || hasSession) && !message.includes('password has been updated') && (
-                <form className="auth-form" onSubmit={handleSubmit}>
+                <form className="auth-form" ref={formRef} onSubmit={handleSubmit}>
                   {(isSignup || isGuest) && (
                     <>
                       <label htmlFor="full-name">Full name</label>
-                      <input id="full-name" autoComplete="name" required maxLength={80} value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="e.g. Ada Okafor" />
+                      <input id="full-name" name="full_name" autoComplete="name" required maxLength={80} value={fullName} onChange={(event) => setFullName(event.target.value)} placeholder="e.g. Ada Okafor" />
                     </>
                   )}
 
                   {(isLogin || isSignup || isForgotPassword || isUpgrade) && (
                     <>
                       <label htmlFor="email">Email address</label>
-                      <input id="email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" />
+                      <input id="email" name="email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" />
                     </>
                   )}
 
                   {(isLogin || isSignup || isResetPassword || isUpgrade) && (
                     <>
                       <label htmlFor="password">{isResetPassword ? 'New password' : 'Password'}</label>
-                      <input id="password" type="password" autoComplete={isLogin ? 'current-password' : 'new-password'} minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)} placeholder="At least 8 characters" />
+                      <input id="password" name="password" type="password" autoComplete={isLogin ? 'current-password' : 'new-password'} minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)} placeholder="At least 8 characters" />
                     </>
                   )}
 
                   {(isSignup || isResetPassword || isUpgrade) && (
                     <>
                       <label htmlFor="confirm-password">Confirm password</label>
-                      <input id="confirm-password" type="password" autoComplete="new-password" minLength={8} required value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} placeholder="Enter your password again" />
+                      <input id="confirm-password" name="confirm_password" type="password" autoComplete="new-password" minLength={8} required value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} placeholder="Enter your password again" />
                     </>
                   )}
 
@@ -224,7 +281,7 @@ export function AuthScreen({ view, hasSession, onNavigate }: AuthScreenProps) {
                     <button className="auth-inline-link forgot-link" type="button" onClick={() => onNavigate('forgot-password')}>Forgot password?</button>
                   )}
 
-                  <button className="auth-button auth-primary" type="submit" disabled={busy}>
+                  <button className="auth-button auth-primary" type="button" onClick={handleAuthButtonClick} disabled={busy}>
                     {busy ? 'Please wait…' : isSignup ? 'Create account' : isGuest ? 'Continue as Guest' : isForgotPassword ? 'Send reset link' : isResetPassword ? 'Save new password' : isUpgrade ? 'Upgrade account' : 'Log in'}
                   </button>
                 </form>
